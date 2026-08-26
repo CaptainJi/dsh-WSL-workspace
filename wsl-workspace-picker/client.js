@@ -61,6 +61,9 @@ return {
     const sessions = ctx.get('sessions');
     const timer = ctx.get('timer');
 
+    const parentLinux = (p) => (p === '/' ? '/' : (p.replace(/\/[^/]*\/?$/, '') || '/'));
+    const joinLinux = (base, name) => (base === '/' ? '/' + name : base + '/' + name);
+
     async function openWorkspace(workspaceId) {
       if (!workspaces) return false;
       for (let i = 0; i < 40; i++) {
@@ -94,10 +97,48 @@ return {
       const [error, setError] = React.useState(null);
       const [busy, setBusy] = React.useState(false);
       const [winPath, setWinPath] = React.useState('');
+      const [probe, setProbe] = React.useState(null);
+      const [distro, setDistro] = React.useState('');
+      const [wslPath, setWslPath] = React.useState('/');
+      const [entries, setEntries] = React.useState(null);
+      const [listError, setListError] = React.useState(null);
+      const [manualDistro, setManualDistro] = React.useState('');
+      const [manualPath, setManualPath] = React.useState('');
+      const [fallbackRoot, setFallbackRoot] = React.useState('');
+      const [testResult, setTestResult] = React.useState(null);
 
       React.useEffect(() => {
-        if (open) { setStep('choose'); setError(null); setBusy(false); setWinPath(''); }
+        if (open) {
+          setStep('choose'); setError(null); setBusy(false);
+          setWinPath(''); setProbe(null); setDistro(''); setWslPath('/'); setEntries(null); setListError(null);
+          setManualDistro(''); setManualPath(''); setFallbackRoot(''); setTestResult(null);
+        }
       }, [open]);
+
+      function loadDir(d, p) {
+        setListError(null); setEntries(null);
+        host.call('wslwk/list-dir', { distro: d, path: p || '/' }).then((r) => {
+          if (!r || !r.ok) { setListError((r && r.error) || '无法列出目录'); setEntries([]); return; }
+          setWslPath(r.path); setEntries(r.entries);
+        }).catch((e) => { setListError(String((e && e.message) || e)); setEntries([]); });
+      }
+
+      function enterWsl() {
+        setStep('wsl'); setError(null); setTestResult(null);
+        if (probe !== null) return;
+        host.call('wslwk/probe', {}).then((p) => {
+          setProbe(p);
+          if (p && p.wslOk && p.distros && p.distros.length) {
+            const d = p.distros[0];
+            setDistro(d);
+            host.call('wslwk/home', { distro: d }).then((h) => {
+              const home = h && h.ok ? h.path : '/';
+              setWslPath(home);
+              loadDir(d, home);
+            }).catch(() => { setWslPath('/'); loadDir(d, '/'); });
+          }
+        }).catch((e) => setProbe({ wslOk: false, distros: [], error: String((e && e.message) || e) }));
+      }
 
       async function pickWindows() {
         setBusy(true); setError(null);
@@ -120,6 +161,36 @@ return {
         setBusy(false);
       }
 
+      async function confirmWsl() {
+        const useAuto = probe && probe.wslOk;
+        const d = (useAuto ? distro : manualDistro.trim()) || '';
+        const p = (useAuto ? wslPath : manualPath.trim()) || '';
+        if (!d || !p) { setError('请填写发行版和 Linux 路径'); return; }
+        const payload = { kind: 'wsl', distro: d, wslPath: p };
+        const fr = fallbackRoot.trim();
+        if (fr) payload.fallbackRoot = fr;
+        setBusy(true); setError(null);
+        try {
+          const created = await host.call('wslwk/create', payload);
+          const ok = await openWorkspace(created.workspaceId);
+          if (ok) setOpen(false);
+          else setError('工作区已创建，但打开会话失败（可稍后在列表中点击「打开」）');
+        } catch (e) { setError(String((e && e.message) || e)); }
+        setBusy(false);
+      }
+
+      async function testWsl() {
+        const useAuto = probe && probe.wslOk;
+        const d = (useAuto ? distro : manualDistro.trim()) || '';
+        if (!d) { setTestResult({ ok: false, text: '请先填写发行版名称' }); return; }
+        setTestResult(null); setBusy(true);
+        try {
+          const r = await host.call('wslwk/run', { distro: d, command: 'echo wsl-ok && uname -s && pwd' });
+          setTestResult(r && r.ok ? { ok: true, text: (r.stdout || '').trim() || 'ok' } : { ok: false, text: (r && r.error) || '失败' });
+        } catch (e) { setTestResult({ ok: false, text: String((e && e.message) || e) }); }
+        setBusy(false);
+      }
+
       if (!open) return null;
 
       const header = el('div', { className: 'wslwk-head' },
@@ -135,7 +206,7 @@ return {
             el('div', { className: 'wslwk-k-title' }, '🪟 Windows 工作区'),
             el('div', { className: 'wslwk-k-sub' }, '选择 Windows 本地文件夹作为工作区')
           ),
-          el('button', { type: 'button', className: 'wslwk-kind', onClick: () => setStep('wsl') },
+          el('button', { type: 'button', className: 'wslwk-kind', onClick: enterWsl },
             el('div', { className: 'wslwk-k-title' }, '🐧 WSL 工作区'),
             el('div', { className: 'wslwk-k-sub' }, '选择 WSL 发行版内的目录，默认使用 Linux 命令操作')
           )
@@ -153,7 +224,45 @@ return {
           )
         );
       } else {
-        body = el('div', { className: 'wslwk-muted' }, '该流程即将在后续提交中实现');
+        const useAuto = probe && probe.wslOk;
+        body = el('div', null,
+          el('button', { type: 'button', className: 'wslwk-linkbtn', onClick: () => setStep('choose') }, '← 返回'),
+          el('div', { className: 'wslwk-sec' }, '🐧 WSL 工作区'),
+          probe === null ? el('div', { className: 'wslwk-muted' }, '检测 WSL 环境...') :
+            (useAuto ? el('div', { className: 'wslwk-muted' }, 'wsl.exe 可用 · 发行版: ' + probe.distros.join(', '))
+              : el('div', { className: 'wslwk-err' }, 'wsl.exe 不可用: ' + ((probe && probe.error) || '未知原因') + '。请使用手动输入模式。')),
+          el('label', { className: 'wslwk-label' }, 'WSL 发行版'),
+          useAuto
+            ? el('select', { className: 'wslwk-select', value: distro, disabled: busy, onChange: (e) => { const d = e.target.value; setDistro(d); setWslPath('/'); setEntries(null); loadDir(d, '/'); } },
+                probe.distros.map(d => el('option', { key: d, value: d }, d)))
+            : el('input', { className: 'wslwk-input', value: manualDistro, disabled: busy, placeholder: '如 Ubuntu / Debian / kali-linux', onChange: (e) => setManualDistro(e.target.value) }),
+          el('label', { className: 'wslwk-label' }, 'Linux 路径' + (useAuto ? '' : '（如 /home/user/project）')),
+          useAuto
+            ? el('div', null,
+                el('div', { className: 'wslwk-pathbar' },
+                  el('input', { className: 'wslwk-input', value: wslPath, disabled: busy, onChange: (e) => setWslPath(e.target.value), onKeyDown: (e) => { if (e.key === 'Enter') loadDir(distro, wslPath); } }),
+                  el('button', { type: 'button', className: 'wslwk-btn', disabled: busy || !distro, onClick: () => loadDir(distro, wslPath) }, '列出')
+                ),
+                listError ? el('div', { className: 'wslwk-err' }, String(listError)) : null,
+                el('div', { className: 'wslwk-list' },
+                  wslPath !== '/' ? el('div', { className: 'wslwk-entry', onClick: () => loadDir(distro, parentLinux(wslPath)) }, '📂 ..') : null,
+                  (entries || []).map(e => e.dir
+                    ? el('div', { key: e.name, className: 'wslwk-entry', onClick: () => loadDir(distro, joinLinux(wslPath, e.name)) }, '📂 ' + e.name)
+                    : el('div', { key: e.name, className: 'wslwk-entry file' }, '📄 ' + e.name))
+                ),
+                el('div', { className: 'wslwk-muted' }, '点击目录进入 · 当前路径即为要添加的工作区')
+              )
+            : el('input', { className: 'wslwk-input', value: manualPath, disabled: busy, placeholder: '/home/user/project', onChange: (e) => setManualPath(e.target.value) }),
+          el('label', { className: 'wslwk-label' }, 'Windows 挂载根目录（可选，用于 UNC 不可用时）'),
+          el('input', { className: 'wslwk-input', value: fallbackRoot, disabled: busy, placeholder: '例如 D:\\WSL — WSL 文件系统在 Windows 侧的映射目录', onChange: (e) => setFallbackRoot(e.target.value) }),
+          testResult ? el('div', { className: testResult.ok ? 'wslwk-ok' : 'wslwk-err' }, String(testResult.text)) : null,
+          error ? el('div', { className: 'wslwk-err' }, String(error)) : null,
+          el('div', { className: 'wslwk-actions' },
+            el('button', { type: 'button', className: 'wslwk-btn', disabled: busy || !(useAuto ? distro : manualDistro.trim()), onClick: testWsl }, '测试命令'),
+            el('button', { type: 'button', className: 'wslwk-btn primary', disabled: busy, onClick: confirmWsl }, busy ? '处理中...' : '确认添加'),
+            el('button', { type: 'button', className: 'wslwk-btn', disabled: busy, onClick: () => setStep('choose') }, '取消')
+          )
+        );
       }
 
       return el('div', {
