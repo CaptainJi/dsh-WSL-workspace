@@ -91,6 +91,21 @@ return {
       }, wide ? '＋ 工作区' : '＋');
     }
 
+    // 内置目录流程插槽的适配器：当内置“添加”流程打开时，撤回到我们自己的弹窗。
+    function FlowAdapter(props) {
+      React.useEffect(() => {
+        if (!props.open) return;
+        let cancelled = false;
+        const dispose = timer ? timer.timeout(() => {
+          if (cancelled) return;
+          try { if (typeof props.onCancel === 'function') props.onCancel(); } catch {}
+          setOpen(true);
+        }, 0) : null;
+        return () => { cancelled = true; if (dispose) dispose(); };
+      }, [props.open]);
+      return null;
+    }
+
     function WorkspaceDialog() {
       const open = useDialogOpen();
       const [step, setStep] = React.useState('choose');
@@ -318,6 +333,15 @@ return {
     slots.inject('shell.overlay', () => slots.register(
       { name: 'shell.overlay', id: 'wslwk-dialog', order: 40 },
       () => el(WorkspaceDialog, {})
+    ));
+    // 接管内置目录流程插槽，让内置“添加工作区”入口也打开本弹窗。
+    slots.inject('sidebar.workspaces.directoryFlow', () => slots.register(
+      { name: 'sidebar.workspaces.directoryFlow', id: 'wslwk-flow' },
+      (props) => el(FlowAdapter, { open: props.open, onCancel: props.onCancel })
+    ));
+    slots.inject('conversation.hero.workspace.directoryFlow', () => slots.register(
+      { name: 'conversation.hero.workspace.directoryFlow', id: 'wslwk-flow' },
+      (props) => el(FlowAdapter, { open: props.open, onCancel: props.onCancel })
     ));
   },
 };
