@@ -134,5 +134,109 @@ return {
         return key.startsWith(p + '\\') || key.startsWith(p + '/');
       });
     }
+
+    // ---------------- RPC 处理器 ----------------
+    harness.handle('wslwk/probe', async () => {
+      let distros = [];
+      let error = null;
+      try { distros = await listDistros(); } catch (e) { error = String((e && e.message) || e); }
+      if (distros.length === 0 && !error) error = 'wsl.exe 未找到任何 WSL 发行版';
+      return { wslOk: distros.length > 0, distros, error };
+    });
+
+    harness.handle('wslwk/home', async (args) => {
+      const distro = args && typeof args.distro === 'string' ? args.distro.trim() : '';
+      if (!distro) return { ok: false, error: '缺少发行版名称' };
+      const res = await runWsl({ distro, args: ['sh', '-c', 'echo $HOME'], timeoutMs: 30000 });
+      if (!res.ok) return res;
+      const home = (res.stdout || '').split(/\r?\n/)[0].trim();
+      return { ok: !!home, path: home || '/', error: home ? null : '无法获取 HOME' };
+    });
+
+    harness.handle('wslwk/list-dir', async (args) => {
+      const distro = args && typeof args.distro === 'string' ? args.distro.trim() : '';
+      if (!distro) return { ok: false, error: '缺少发行版名称' };
+      const p = normLinux(args && args.path);
+      const res = await runWsl({ distro, args: ['ls', '-F1a', '--', p], timeoutMs: 30000 });
+      if (!res.ok) return res;
+      const entries = (res.stdout || '').split(/\r?\n/).filter(Boolean).map(line => {
+        let name = line;
+        let dir = false;
+        if (name.endsWith('/')) { dir = true; name = name.slice(0, -1); }
+        else if (name.endsWith('*') || name.endsWith('@') || name.endsWith('|') || name.endsWith('=')) name = name.slice(0, -1);
+        return { name, dir };
+      }).filter(e => e.name && e.name !== '.' && e.name !== '..');
+      entries.sort((a, b) => (b.dir ? 1 : 0) - (a.dir ? 1 : 0) || a.name.localeCompare(b.name, 'en'));
+      return { ok: true, path: p, entries };
+    });
+
+    harness.handle('wslwk/run', async (args) => {
+      const distro = args && typeof args.distro === 'string' ? args.distro.trim() : '';
+      const command = args && typeof args.command === 'string' ? args.command : '';
+      if (!distro || !command.trim()) return { ok: false, error: '缺少发行版或命令' };
+      const script = args && typeof args.cwd === 'string' && args.cwd.trim()
+        ? `cd -- '${shq(normLinux(args.cwd))}'\n${command}`
+        : command;
+      const res = await runWsl({ distro, args: ['bash', '-s'], stdin: script, timeoutMs: 120000 });
+      return { ok: res.ok, exitCode: res.exitCode, stdout: res.stdout || '', stderr: res.stderr || '', error: res.error || null };
+    });
+
+    harness.handle('wslwk/list', async () => {
+      return { items: ctx.workspaceRegistry.list().map(describe) };
+    });
+
+    harness.handle('wslwk/create', async (args) => {
+      const kind = args && args.kind;
+      if (kind === 'windows') {
+        const winPath = args && typeof args.winPath === 'string' ? args.winPath.trim() : '';
+        if (!winPath) throw new Error('缺少 Windows 工作区路径');
+        const title = args && typeof args.title === 'string' && args.title.trim() ? args.title.trim() : basenameOf(winPath);
+        const ws = await ctx.workspaceRegistry.create(winPath, title);
+        const desc = describe(ws);
+        if (desc.kind !== 'windows' && typeof ws.setTitle === 'function') {
+          try { await ws.setTitle(title); } catch {}
+        }
+        return describe(ws);
+      }
+      if (kind === 'wsl') {
+        const distro = args && typeof args.distro === 'string' ? args.distro.trim() : '';
+        const wslPath = normLinux(args && typeof args.wslPath === 'string' ? args.wslPath : '');
+        const fallbackRoot = args && typeof args.fallbackRoot === 'string' ? args.fallbackRoot.trim() : '';
+        if (!distro || !wslPath || wslPath === '/') throw new Error('WSL 工作区需要发行版名称和一个非根目录的 Linux 路径');
+        const title = args && typeof args.title === 'string' && args.title.trim() ? args.title.trim() : `🐧 ${distro}: ${wslPath}`;
+        let win = null;
+        let mode = 'unc';
+        const wp = await runWsl({ distro, args: ['wslpath', '-w', wslPath], timeoutMs: 30000 });
+        if (wp.ok) {
+          const line = (wp.stdout || '').split(/\r?\n/)[0].trim();
+          if (line) win = line;
+        }
+        const rootPath = fallbackRoot ? fallbackRoot.replace(/[\\/]+$/, '') + '\\' + wslPath.slice(1).replace(/\//g, '\\') : null;
+        const attempt = async (p) => {
+          try { return { ws: await ctx.workspaceRegistry.create(p, title) }; }
+          catch (e) { return { error: e }; }
+        };
+        let created = win ? await attempt(win) : { error: new Error('wslpath 未能解析路径') };
+        if (created.error && rootPath) { created = await attempt(rootPath); mode = 'root'; }
+        if (created.error) {
+          const hint = mode === 'unc' && fallbackRoot ? '（若 UNC 路径不可用，请填写「Windows 挂载根目录」）' : '';
+          throw new Error('无法创建 WSL 工作区: ' + String((created.error && created.error.message) || created.error) + hint);
+        }
+        const ws = created.ws;
+        const desc = describe(ws);
+        if (desc.kind !== 'wsl' && typeof ws.setTitle === 'function') {
+          try { await ws.setTitle(title); } catch {}
+        }
+        try { await ctx.workspaceRegistry.insertBefore(ws.id); } catch {}
+        return describe(ws);
+      }
+      throw new Error('未知的工作区类型: ' + String(kind));
+    });
+
+    harness.handle('wslwk/delete', async (args) => {
+      const workspaceId = args && args.workspaceId;
+      if (!workspaceId) throw new Error('缺少 workspaceId');
+      return { ok: await ctx.workspaceRegistry.delete(workspaceId) };
+    });
   },
 };
