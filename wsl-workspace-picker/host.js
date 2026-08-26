@@ -238,5 +238,41 @@ return {
       if (!workspaceId) throw new Error('缺少 workspaceId');
       return { ok: await ctx.workspaceRegistry.delete(workspaceId) };
     });
+
+    // ---------------- 动态工具：WSL 工作区默认 Linux 命令 ----------------
+    const wslBash = harness.defineTool({
+      name: 'wsl_bash',
+      description: 'Execute a Linux command inside the active WSL workspace (Linux commands by default in WSL workspaces). The command runs with bash inside the workspace WSL distro, working directory defaults to the workspace Linux path. Use this instead of pwsh when the current session belongs to a WSL workspace.',
+      parameters: {
+        command: { type: 'string', required: true, description: 'The Linux command to run (bash syntax).' },
+        cwd: { type: 'string', description: 'Linux working directory (absolute path); defaults to the active WSL workspace path.' },
+      },
+      output: {
+        schema: { type: 'json' },
+        render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }],
+      },
+      timeoutMs: 120000,
+      async execute(args, exec) {
+        const agent = exec && exec.agent;
+        const cwd = agent && agent.session && agent.session.header ? agent.session.header.cwd : undefined;
+        const target = typeof cwd === 'string' ? findWslByCwd(cwd) : undefined;
+        if (!target) {
+          return { ok: false, error: '当前会话不在 WSL 工作区中。请先在左侧「＋ 工作区」中创建并打开一个 WSL 工作区。' };
+        }
+        const workdir = args && typeof args.cwd === 'string' && args.cwd.trim() ? normLinux(args.cwd) : target.wslPath;
+        const script = `cd -- '${shq(workdir)}'\n${String(args && args.command || '')}`;
+        const res = await runWsl({ distro: target.distro, args: ['bash', '-s'], stdin: script, signal: exec.signal, timeoutMs: 120000 });
+        return {
+          ok: res.ok,
+          distro: target.distro,
+          cwd: workdir,
+          exitCode: res.exitCode,
+          stdout: res.stdout || '',
+          stderr: res.stderr || '',
+          error: res.error || null,
+        };
+      },
+    });
+    harness.registerTool(ctx, wslBash);
   },
 };
