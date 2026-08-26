@@ -39,5 +39,63 @@ return {
       }
       return { kind: 'windows', distro: null, wslPath: null };
     }
+
+    // ---------------- wsl.exe 执行后端 ----------------
+    // wsl.exe 在 WSL_UTF8 被忽略时可能输出 UTF-16LE；这里兜底还原。
+    function decodeOut(text) {
+      if (typeof text !== 'string') return '';
+      if (text.indexOf('\u0000') < 0) return text.replace(/^\uFEFF/, '');
+      const bytes = new Uint8Array(text.length);
+      for (let i = 0; i < text.length; i++) {
+        const code = text.charCodeAt(i);
+        bytes[i] = code <= 0xff ? code : 0x3f;
+      }
+      return new TextDecoder('utf-16le').decode(bytes).replace(/^\uFEFF/, '');
+    }
+
+    async function runWsl(opts) {
+      const argv = ['wsl.exe'];
+      if (opts.distro) argv.push('-d', opts.distro, '--');
+      argv.push(...opts.args);
+      const spec = {
+        argv,
+        cwd: ctx.sandboxPolicy.workspaceRoot,
+        stdio: {
+          stdin: opts.stdin !== undefined ? { data: opts.stdin } : 'ignore',
+          stdout: { maxBytes: 4 * 1024 * 1024, spill: { maxBytes: 32 * 1024 * 1024 } },
+          stderr: { maxBytes: 4 * 1024 * 1024, spill: { maxBytes: 32 * 1024 * 1024 } },
+        },
+        graceMs: 1500,
+        env: { WSL_UTF8: '1' },
+      };
+      if (opts.signal) spec.signal = opts.signal;
+      let handle;
+      try {
+        handle = ctx.subprocess.spawn(spec);
+      } catch (error) {
+        return { ok: false, error: String((error && error.message) || error) };
+      }
+      let timer = null;
+      timer = ctx.timer.timeout(() => { try { handle.terminate(); } catch {} }, opts.timeoutMs || 60000);
+      try {
+        const outcome = await handle.done;
+        const stdout = decodeOut(handle.collected.stdout.readFrom(0).text);
+        const stderr = decodeOut(handle.collected.stderr.readFrom(0).text);
+        if (outcome.exitCode !== 0) {
+          return { ok: false, exitCode: outcome.exitCode, stdout, stderr, error: (stderr || stdout || 'wsl.exe exited ' + outcome.exitCode).slice(0, 3000) };
+        }
+        return { ok: true, exitCode: outcome.exitCode, stdout, stderr };
+      } catch (error) {
+        return { ok: false, error: String((error && error.message) || error) };
+      } finally {
+        if (timer) timer();
+      }
+    }
+
+    async function listDistros() {
+      const res = await runWsl({ args: ['-l', '-q'], timeoutMs: 30000 });
+      if (!res.ok) return [];
+      return res.stdout.split(/\r?\n/).map(s => s.trim().replace(/\s*\(Default\)\s*$/i, '').trim()).filter(Boolean);
+    }
   },
 };
