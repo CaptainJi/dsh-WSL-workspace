@@ -274,5 +274,39 @@ return {
       },
     });
     harness.registerTool(ctx, wslBash);
+
+    // ---------------- 提示词上下文：WSL 工作区默认使用 Linux 命令 ----------------
+    ctx.systemPrompt.section({
+      name: 'wsl:workspace-mode',
+      order: 116,
+      text: (assemble) => {
+        try {
+          const agent = assemble && assemble.agent;
+          const cwd = agent && agent.session && agent.session.header ? agent.session.header.cwd : undefined;
+          const target = typeof cwd === 'string' ? findWslByCwd(cwd) : undefined;
+          if (!target) return '';
+          return '当前会话位于 WSL 工作区「' + target.title + '」（发行版 ' + target.distro + '，Linux 路径 ' + target.wslPath + '）。'
+            + '\n操作该工作区时默认使用 Linux 命令：优先调用 wsl_bash 工具（而非 pwsh）执行命令。'
+            + '文件工具（read/glob/grep/write/edit 等）可直接使用，其路径是该工作区在 Windows 侧的映射路径（' + target.path + '）。';
+        } catch (e) { return ''; }
+      },
+    });
+
+    // ---------------- shellEnv：WSL 工作区执行时的 DSH_WSL_* 环境变量 ----------------
+    ctx.shellEnv.register({
+      name: 'wsl-workspace',
+      variables: {
+        DSH_WSL_WORKSPACE: { description: '1 when the current session is inside a WSL workspace' },
+        DSH_WSL_DISTRO: { description: 'WSL distro of the current WSL workspace' },
+        DSH_WSL_PATH: { description: 'Linux path of the current WSL workspace' },
+      },
+      resolve(execution) {
+        const agent = execution && execution.agent;
+        const cwd = agent && agent.session && agent.session.header ? agent.session.header.cwd : undefined;
+        const target = typeof cwd === 'string' ? findWslByCwd(cwd) : undefined;
+        if (!target) return {};
+        return { DSH_WSL_WORKSPACE: '1', DSH_WSL_DISTRO: target.distro, DSH_WSL_PATH: target.wslPath };
+      },
+    });
   },
 };
