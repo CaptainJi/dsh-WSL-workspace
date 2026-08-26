@@ -96,6 +96,7 @@ return {
       const [step, setStep] = React.useState('choose');
       const [error, setError] = React.useState(null);
       const [busy, setBusy] = React.useState(false);
+      const [items, setItems] = React.useState(null);
       const [winPath, setWinPath] = React.useState('');
       const [probe, setProbe] = React.useState(null);
       const [distro, setDistro] = React.useState('');
@@ -107,13 +108,21 @@ return {
       const [fallbackRoot, setFallbackRoot] = React.useState('');
       const [testResult, setTestResult] = React.useState(null);
 
+      const refreshList = React.useCallback(async () => {
+        try {
+          const r = await host.call('wslwk/list', {});
+          setItems((r && r.items) || []);
+        } catch (e) { setItems([]); }
+      }, []);
+
       React.useEffect(() => {
         if (open) {
           setStep('choose'); setError(null); setBusy(false);
           setWinPath(''); setProbe(null); setDistro(''); setWslPath('/'); setEntries(null); setListError(null);
           setManualDistro(''); setManualPath(''); setFallbackRoot(''); setTestResult(null);
+          refreshList();
         }
-      }, [open]);
+      }, [open, refreshList]);
 
       function loadDir(d, p) {
         setListError(null); setEntries(null);
@@ -191,6 +200,32 @@ return {
         setBusy(false);
       }
 
+      async function removeItem(id) {
+        setBusy(true); setError(null);
+        try { await host.call('wslwk/delete', { workspaceId: id }); await refreshList(); }
+        catch (e) { setError(String((e && e.message) || e)); }
+        setBusy(false);
+      }
+
+      function renderItems() {
+        if (items === null) return el('div', { className: 'wslwk-muted' }, '加载中...');
+        if (items.length === 0) return el('div', { className: 'wslwk-muted' }, '还没有工作区');
+        const win = items.filter(i => i.kind !== 'wsl');
+        const wsl = items.filter(i => i.kind === 'wsl');
+        const group = (title, arr) => arr.length === 0 ? null : el('div', null,
+          el('div', { className: 'wslwk-sec' }, title),
+          arr.map(item => el('div', { key: item.workspaceId, className: 'wslwk-item-row' },
+            el('span', { className: 'wslwk-badge' }, item.kind === 'wsl' ? '🐧 WSL' : '🪟 Win'),
+            el('div', { className: 'wslwk-item-main' },
+              el('div', { className: 'wslwk-item-title' }, item.title),
+              el('div', { className: 'wslwk-item-path' }, item.kind === 'wsl' ? (item.distro + ' · ' + item.wslPath) : item.path)
+            ),
+            el('button', { type: 'button', className: 'wslwk-mini', disabled: busy, onClick: () => openWorkspace(item.workspaceId) }, '打开'),
+            el('button', { type: 'button', className: 'wslwk-mini danger', disabled: busy, onClick: () => removeItem(item.workspaceId) }, '删除')
+          )));
+        return el('div', null, group('🪟 Windows 工作区', win), group('🐧 WSL 工作区', wsl));
+      }
+
       if (!open) return null;
 
       const header = el('div', { className: 'wslwk-head' },
@@ -209,7 +244,10 @@ return {
           el('button', { type: 'button', className: 'wslwk-kind', onClick: enterWsl },
             el('div', { className: 'wslwk-k-title' }, '🐧 WSL 工作区'),
             el('div', { className: 'wslwk-k-sub' }, '选择 WSL 发行版内的目录，默认使用 Linux 命令操作')
-          )
+          ),
+          error ? el('div', { className: 'wslwk-err' }, String(error)) : null,
+          el('div', { className: 'wslwk-sec' }, '已添加的工作区'),
+          renderItems()
         );
       } else if (step === 'windows') {
         body = el('div', null,
