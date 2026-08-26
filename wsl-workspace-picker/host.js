@@ -97,5 +97,42 @@ return {
       if (!res.ok) return [];
       return res.stdout.split(/\r?\n/).map(s => s.trim().replace(/\s*\(Default\)\s*$/i, '').trim()).filter(Boolean);
     }
+
+    // ---------------- 工作区元数据 ----------------
+    const TITLE_RE = /^🐧\s*([^:：]+?)\s*[:：]\s*(.+)$/;
+
+    function parseTitle(title) {
+      const m = TITLE_RE.exec(title || '');
+      if (!m) return null;
+      return { distro: m[1].trim(), wslPath: m[2].trim() };
+    }
+
+    function describe(ws) {
+      const base = {
+        workspaceId: String(ws.id),
+        title: String(ws.title || ''),
+        path: String(ws.path || ''),
+        sessionIds: Array.isArray(ws.sessionIds) ? ws.sessionIds.map(String) : [],
+        createdAt: String(ws.createdAt || ''),
+      };
+      const c = classifyPath(base.path);
+      if (c.kind === 'wsl') {
+        const t = parseTitle(base.title);
+        return { ...base, kind: 'wsl', distro: (t && t.distro) || c.distro, wslPath: (t && t.wslPath && t.wslPath.startsWith('/')) ? t.wslPath : c.wslPath };
+      }
+      return { ...base, kind: 'windows', distro: null, wslPath: null };
+    }
+
+    function findWslByCwd(cwd) {
+      if (typeof cwd !== 'string' || !cwd) return undefined;
+      const key = cwd.toLowerCase().replace(/[\\/]+$/, '');
+      const list = ctx.workspaceRegistry.list().map(describe).filter(d => d.kind === 'wsl');
+      const exact = list.find(d => d.path.toLowerCase().replace(/[\\/]+$/, '') === key);
+      if (exact) return exact;
+      return list.find(d => {
+        const p = d.path.toLowerCase().replace(/[\\/]+$/, '');
+        return key.startsWith(p + '\\') || key.startsWith(p + '/');
+      });
+    }
   },
 };
