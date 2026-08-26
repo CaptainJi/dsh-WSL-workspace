@@ -93,10 +93,32 @@ return {
       const [step, setStep] = React.useState('choose');
       const [error, setError] = React.useState(null);
       const [busy, setBusy] = React.useState(false);
+      const [winPath, setWinPath] = React.useState('');
 
       React.useEffect(() => {
-        if (open) { setStep('choose'); setError(null); setBusy(false); }
+        if (open) { setStep('choose'); setError(null); setBusy(false); setWinPath(''); }
       }, [open]);
+
+      async function pickWindows() {
+        setBusy(true); setError(null);
+        try {
+          const p = workspaces ? await workspaces.pickDirectory() : null;
+          if (p) setWinPath(p);
+        } catch (e) { setError(String((e && e.message) || e)); }
+        setBusy(false);
+      }
+
+      async function confirmWindows() {
+        if (!winPath) { setError('请先选择文件夹'); return; }
+        setBusy(true); setError(null);
+        try {
+          const created = await host.call('wslwk/create', { kind: 'windows', winPath });
+          const ok = await openWorkspace(created.workspaceId);
+          if (ok) setOpen(false);
+          else setError('工作区已创建，但打开会话失败（可稍后在列表中点击「打开」）');
+        } catch (e) { setError(String((e && e.message) || e)); }
+        setBusy(false);
+      }
 
       if (!open) return null;
 
@@ -116,6 +138,18 @@ return {
           el('button', { type: 'button', className: 'wslwk-kind', onClick: () => setStep('wsl') },
             el('div', { className: 'wslwk-k-title' }, '🐧 WSL 工作区'),
             el('div', { className: 'wslwk-k-sub' }, '选择 WSL 发行版内的目录，默认使用 Linux 命令操作')
+          )
+        );
+      } else if (step === 'windows') {
+        body = el('div', null,
+          el('button', { type: 'button', className: 'wslwk-linkbtn', onClick: () => setStep('choose') }, '← 返回'),
+          el('div', { className: 'wslwk-sec' }, '🪟 Windows 工作区'),
+          el('button', { type: 'button', className: 'wslwk-btn', disabled: busy, onClick: pickWindows }, '选择文件夹...'),
+          winPath ? el('div', { className: 'wslwk-muted' }, '已选择: ' + winPath) : null,
+          error ? el('div', { className: 'wslwk-err' }, String(error)) : null,
+          el('div', { className: 'wslwk-actions' },
+            el('button', { type: 'button', className: 'wslwk-btn primary', disabled: busy || !winPath, onClick: confirmWindows }, busy ? '处理中...' : '确认添加'),
+            el('button', { type: 'button', className: 'wslwk-btn', disabled: busy, onClick: () => setStep('choose') }, '取消')
           )
         );
       } else {
